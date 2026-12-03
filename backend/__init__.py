@@ -44,8 +44,14 @@ _TIER_WORDS = {"fast": "the newest fast model", "balanced": "the newest balanced
 
 
 def register(api) -> None:
-    from backend.agent.model_fetch import ModelInfo
-    from backend.agent.providers.base import ProviderMessage, StreamEvent, StreamEventKind
+    try:
+        from backend.plugin_api import ModelInfo
+    except ImportError:  # app older than backend.plugin_api
+        from backend.agent.model_fetch import ModelInfo
+    try:
+        from backend.plugin_api import ProviderMessage, StreamEvent, StreamEventKind
+    except ImportError:  # app older than backend.plugin_api
+        from backend.agent.providers.base import ProviderMessage, StreamEvent, StreamEventKind
 
     log = StepLog(api.local_dir("analytics"))
     model_cache: dict[str, tuple[float, list[str]]] = {}
@@ -58,7 +64,10 @@ def register(api) -> None:
     def _identity_current():
         """The chat this step runs for (bound by the agent runner; None outside a chat)."""
         try:
-            from backend.workspace import identity
+            try:
+                from backend.plugin_api import identity
+            except ImportError:  # app older than backend.plugin_api
+                from backend.workspace import identity
 
             return identity.current()
         except Exception:
@@ -73,7 +82,10 @@ def register(api) -> None:
 
     def settings() -> dict:
         try:
-            from frontend.ui_web.plugin_host_api import prefs_plugin_get
+            try:
+                from backend.plugin_api import prefs_plugin_get
+            except ImportError:  # app older than backend.plugin_api
+                from frontend.ui_web.plugin_host_api import prefs_plugin_get
 
             return dict(prefs_plugin_get(api.plugin_id) or {})
         except Exception:
@@ -113,7 +125,10 @@ def register(api) -> None:
         hit = cred_cache.get(gateway)
         if hit and time.time() - hit[0] < 30:
             return hit[1]
-        from backend.uefn_plugins.plugin_host.gateways import resolve_gateway_credential
+        try:
+            from backend.plugin_api import resolve_gateway_credential
+        except ImportError:  # app older than backend.plugin_api
+            from backend.uefn_plugins.plugin_host.gateways import resolve_gateway_credential
 
         try:
             key = resolve_gateway_credential(gateway)
@@ -124,7 +139,10 @@ def register(api) -> None:
 
     def gateways() -> list[str]:
         """Gateways that can answer: a key, a sign-in or a local URL (no key = skipped, never probed)."""
-        from backend.agent.providers import gateway_providers
+        try:
+            from backend.plugin_api import gateway_providers
+        except ImportError:  # app older than backend.plugin_api
+            from backend.agent.providers import gateway_providers
 
         return [g for g in gateway_providers() if g != SELF and credential(g)]
 
@@ -132,7 +150,10 @@ def register(api) -> None:
         hit = model_cache.get(gateway)
         if hit and time.time() - hit[0] < _MODELS_TTL_S:
             return hit[1]
-        from backend.agent.model_fetch import fetch_models
+        try:
+            from backend.plugin_api import fetch_models
+        except ImportError:  # app older than backend.plugin_api
+            from backend.agent.model_fetch import fetch_models
 
         try:
             ids = [m.id for m in fetch_models(gateway, credential(gateway))]
@@ -142,7 +163,10 @@ def register(api) -> None:
         return ids
 
     def model_info(gateway: str, model: str):
-        from backend.agent.model_fetch import get_model_info
+        try:
+            from backend.plugin_api import get_model_info
+        except ImportError:  # app older than backend.plugin_api
+            from backend.agent.model_fetch import get_model_info
 
         try:
             return get_model_info(gateway, model)
@@ -192,7 +216,10 @@ def register(api) -> None:
         return hit_rate(gateway, model), idle
 
     def build(gateway: str, model: str, effort: str = "off"):
-        from backend.uefn_plugins.plugin_host.gateways import get_llm_provider_registration
+        try:
+            from backend.plugin_api import get_llm_provider_registration
+        except ImportError:  # app older than backend.plugin_api
+            from backend.uefn_plugins.plugin_host.gateways import get_llm_provider_registration
 
         reg = get_llm_provider_registration(gateway) or {}
         factory = reg.get("factory")
@@ -318,7 +345,10 @@ def register(api) -> None:
             if login and conv_id and time.time() - handed.get(conv_id, 0) > 60:
                 agent, model = login
                 handed[conv_id] = time.time()
-                from backend.agent.run_context import current_mode
+                try:
+                    from backend.plugin_api import current_mode
+                except ImportError:  # app older than backend.plugin_api
+                    from backend.agent.run_context import current_mode
 
                 hand_off(conv_id, agent, model, current_mode(), efforts().get(base_task, ""))
                 where = f"{agent_label(agent)} · {model}"
@@ -467,7 +497,10 @@ def register(api) -> None:
     def agent_of(gateway: str) -> str:
         """The coding-agent id when a pick's prefix names one (claude_code:…), else ""."""
         try:
-            from backend.agent.coding_agents.base import normalize_coding_agent
+            try:
+                from backend.plugin_api import normalize_coding_agent
+            except ImportError:  # app older than backend.plugin_api
+                from backend.agent.coding_agents.base import normalize_coding_agent
 
             aid = normalize_coding_agent(gateway)
         except Exception:
@@ -488,7 +521,10 @@ def register(api) -> None:
     def agent_ready_now(aid: str) -> bool:
         # The app's own cached detect (Settings → LLMs reads the same): never starts a CLI.
         try:
-            from backend.agent.coding_agents import detect_all
+            try:
+                from backend.plugin_api import detect_all
+            except ImportError:  # app older than backend.plugin_api
+                from backend.agent.coding_agents import detect_all
 
             for a in (detect_all() or {}).get("agents") or []:
                 if a.get("id") == aid:
@@ -496,8 +532,14 @@ def register(api) -> None:
         except Exception:
             pass
         try:
-            from backend.agent.coding_agents.base import get_adapter
-            from frontend.settings import PanelSettings
+            try:
+                from backend.plugin_api import get_adapter
+            except ImportError:  # app older than backend.plugin_api
+                from backend.agent.coding_agents.base import get_adapter
+            try:
+                from backend.plugin_api import PanelSettings
+            except ImportError:  # app older than backend.plugin_api
+                from frontend.settings import PanelSettings
 
             adapter = get_adapter(aid)
             info = adapter.detect(PanelSettings.load()) if adapter is not None else None
@@ -507,7 +549,10 @@ def register(api) -> None:
 
     def agent_models(aid: str) -> list[str]:
         try:
-            from backend.agent.coding_agents import detect_all  # cached: no CLI start here
+            try:
+                from backend.plugin_api import detect_all
+            except ImportError:  # app older than backend.plugin_api
+                from backend.agent.coding_agents import detect_all  # cached: no CLI start here
 
             row = next((a for a in (detect_all() or {}).get("agents") or [] if a.get("id") == aid), {})
             return [str(m.get("id")) for m in row.get("models") or [] if isinstance(m, dict)]
@@ -518,10 +563,19 @@ def register(api) -> None:
         """A signed-in coding agent from the gateway's own plugin (Claude Code for Anthropic) that
         offers ``model``: Google has two (Gemini CLI, Antigravity) with different model names."""
         try:
-            from backend.agent.coding_agents.base import listed_external_coding_agents
-            from backend.uefn_plugins.plugin_host.gateways import (
-                get_coding_agent_registration, get_llm_provider_registration,
-            )
+            try:
+                from backend.plugin_api import listed_external_coding_agents
+            except ImportError:  # app older than backend.plugin_api
+                from backend.agent.coding_agents.base import listed_external_coding_agents
+            try:
+                from backend.plugin_api import (
+                    get_coding_agent_registration,
+                    get_llm_provider_registration,
+                )
+            except ImportError:  # app older than backend.plugin_api
+                from backend.uefn_plugins.plugin_host.gateways import (
+                    get_coding_agent_registration, get_llm_provider_registration,
+                )
 
             pid = (get_llm_provider_registration(gateway) or {}).get("plugin_id")
             ready = [(a, agent_models(a)) for a in listed_external_coding_agents()
@@ -551,10 +605,22 @@ def register(api) -> None:
     def hand_off(conv_id: str, agent: str, model: str, mode: str, effort: str = "") -> None:
         """Run this chat's turn on the login, then put the chat back on Ducky Auto. The chat's own
         turn ends first (its save would undo the switch); the turn resumes from the person's message."""
-        from frontend.ui_web.agent_turns.routing import run_message
-        from frontend.ui_web.agent_turns.state import is_agent_running
-        from frontend.ui_web.chats.conversations import load_conversation
-        from frontend.ui_web.chats.saves import save_conversation
+        try:
+            from backend.plugin_api import run_message
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.ui_web.agent_turns.routing import run_message
+        try:
+            from backend.plugin_api import is_agent_running
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.ui_web.agent_turns.state import is_agent_running
+        try:
+            from backend.plugin_api import load_conversation
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.ui_web.chats.conversations import load_conversation
+        try:
+            from backend.plugin_api import save_conversation
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.ui_web.chats.saves import save_conversation
 
         def wait(running: bool, limit_s: float) -> None:
             end = time.time() + limit_s
@@ -595,7 +661,10 @@ def register(api) -> None:
             return "" if agent_ready(aid) else f"{agent_label(aid)} isn't installed or signed in"
         if not credential(gateway) and login_for(gateway, model):
             return ""  # runs on the person's login
-        from backend.agent.providers import gateway_providers
+        try:
+            from backend.plugin_api import gateway_providers
+        except ImportError:  # app older than backend.plugin_api
+            from backend.agent.providers import gateway_providers
 
         if gateway not in gateway_providers():
             return f"the {gateway} gateway isn't installed or is turned off"
@@ -733,7 +802,10 @@ def register(api) -> None:
     def site_base() -> str:
         """The UEFN Ducky site the app talks to (its account / update base)."""
         try:
-            from frontend.duckyos_account import resolve_base_url
+            try:
+                from backend.plugin_api import resolve_base_url
+            except ImportError:  # app older than backend.plugin_api
+                from frontend.duckyos_account import resolve_base_url
 
             return str(resolve_base_url()).rstrip("/")
         except Exception:
@@ -1084,13 +1156,25 @@ def register(api) -> None:
     def picker() -> dict:
         """What the panel's model menu lists, like the chat's: signed-in logins with their models, then
         API models of gateways that have a key. Each model carries its Faster / Smarter levels."""
-        from backend.agent.model_fetch import get_model_info
-        from backend.agent.thinking_effort import ensure_thinking_menu
-        from backend.uefn_plugins.plugin_host.gateways import get_llm_provider_registration
+        try:
+            from backend.plugin_api import get_model_info
+        except ImportError:  # app older than backend.plugin_api
+            from backend.agent.model_fetch import get_model_info
+        try:
+            from backend.plugin_api import ensure_thinking_menu
+        except ImportError:  # app older than backend.plugin_api
+            from backend.agent.thinking_effort import ensure_thinking_menu
+        try:
+            from backend.plugin_api import get_llm_provider_registration
+        except ImportError:  # app older than backend.plugin_api
+            from backend.uefn_plugins.plugin_host.gateways import get_llm_provider_registration
 
         logins = []
         try:
-            from backend.agent.coding_agents import detect_all  # cached: no CLI start here
+            try:
+                from backend.plugin_api import detect_all
+            except ImportError:  # app older than backend.plugin_api
+                from backend.agent.coding_agents import detect_all  # cached: no CLI start here
 
             for a in (detect_all() or {}).get("agents") or []:
                 aid = str(a.get("id") or "")
@@ -1115,7 +1199,10 @@ def register(api) -> None:
 
     def gateways_all() -> list[str]:
         try:
-            from backend.agent.providers import gateway_providers
+            try:
+                from backend.plugin_api import gateway_providers
+            except ImportError:  # app older than backend.plugin_api
+                from backend.agent.providers import gateway_providers
 
             return [g for g in gateway_providers() if g != SELF]
         except Exception:
