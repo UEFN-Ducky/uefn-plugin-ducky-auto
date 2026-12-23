@@ -18,6 +18,7 @@ import time
 import uuid
 
 from .analytics import StepLog, cost_usd, summary, tokens_of
+from .fallback import GaveUp, Switched, kind_name, QUIET_KINDS, stream_with_retry
 from .learn import rank as learned_order
 from .share import ENDPOINT_PATH, MAX_BATCH, event_for
 from .tuner import suggest
@@ -289,10 +290,13 @@ def register(api) -> None:
             out = learned_order(out, recent_rows(), task, keep_first=mine)
         return out
 
-    async def first_healthy(task: str, s: dict, r: dict, ctx: int = 0) -> tuple[str, str, str, list[dict]]:
-        """(gateway, model, note, failed); gateway "" when nothing answered."""
+    async def first_healthy(task: str, s: dict, r: dict, ctx: int = 0,
+                            skip: frozenset = frozenset()) -> tuple[str, str, str, list[dict]]:
+        """(gateway, model, note, failed); gateway "" when nothing answered. ``skip``: routes already tried."""
         failed: list[dict] = []
         for g, m in await asyncio.to_thread(candidates, task, s, r, ctx):
+            if (g, m) in skip:
+                continue
             ok, detail = await probe(g, m)
             if ok:
                 return g, m, f"skipped {len(failed)} that didn't answer" if failed else "", failed
@@ -358,11 +362,11 @@ def register(api) -> None:
                 yield StreamEvent(kind=StreamEventKind.TEXT_DELTA, text=f"Ducky Auto: this turn runs on {where}.")
                 yield StreamEvent(kind=StreamEventKind.DONE, stop_reason="end_turn")
                 return
+            route_task = task if task != "execution" or not stays_on_turn_model(s, r) else base_task
             if task == "execution" and stays_on_turn_model(s, r) and current:
                 gateway, model = current  # tool steps stay on the turn's model, its cache warm
                 decision = "stayed (tool step)"
             else:
-                route_task = task if task != "execution" or not stays_on_turn_model(s, r) else base_task
                 pg, pm = picked(s, route_task)
                 if pg and (blocked := pick_problem(pg, pm)):
                     row["pick_skipped"] = f"{pg}:{pm}: {blocked}"
@@ -399,24 +403,65 @@ def register(api) -> None:
                         gateway, model = current
 
             effort = (await asyncio.to_thread(efforts)).get(task) or self.thinking_effort
-            if current and current != (gateway, model) and any(getattr(m, "thinking_blocks", None) for m in messages):
-                # Signed thinking from another model can't be replayed: drop it, and thinking for this step.
-                messages = [dataclasses.replace(m, thinking_blocks=[]) for m in messages]
-                effort = "off"
-                row["thinking_dropped"] = True
+            has_thinking = any(getattr(m, "thinking_blocks", None) for m in messages)
+            plain: list = []
+
+            def step_input(g: str, m: str) -> tuple[list, str]:
+                if current and current != (g, m) and has_thinking:
+                    # Signed thinking from another model can't be replayed: drop it, and thinking for this step.
+                    if not plain:
+                        plain.extend(dataclasses.replace(x, thinking_blocks=[]) for x in messages)
+                    row["thinking_dropped"] = True
+                    return plain, "off"
+                return messages, effort
+
+            async def open_stream(g: str, m: str):
+                msgs, eff = step_input(g, m)
+                async for ev in build(g, m, eff).stream_turn(
+                    system=system, messages=msgs, tools=tools, cancel_event=cancel_event, cache=cache
+                ):
+                    yield ev
+
+            async def next_route(failed_route: tuple[str, str], why: str) -> tuple[str, str] | None:
+                # The failed model sits out like one that failed its check, so the next steps skip it too.
+                health[failed_route] = (time.time(), False, why[:200])
+                g2, m2, _n, more = await first_healthy(route_task, s, r, ctx, skip=frozenset({failed_route}))
+                row["failed"] = list(row.get("failed") or []) + more
+                return (g2, m2) if g2 else None
+
             with lock:
                 chat_model[key] = (gateway, model)
                 last_used[(key, gateway, model)] = time.time()
-            row.update({"gateway": gateway, "model": model, "decision": decision, "note": note})
+            row.update({"gateway": gateway, "model": model, "decision": decision, "note": note, "retried": 0})
             yield routed_status(f"🦆 Ducky Auto → {model} ({task})" + (f" · {note}" if note else ""),
                                 f"{gateway}:{model}")
             usage: dict = {}
             first_token = None
+            said_who: str = ""  # after a switch: told in the chat once the new model's first output arrives
             try:
-                inner = build(gateway, model, effort)
-                async for event in inner.stream_turn(
-                    system=system, messages=messages, tools=tools, cancel_event=cancel_event, cache=cache
+                async for _route, event in stream_with_retry(
+                    (gateway, model), open_stream, next_route,
+                    cancelled=lambda: bool(cancel_event is not None and cancel_event.is_set()),
                 ):
+                    if isinstance(event, Switched):
+                        old = event.from_route
+                        gateway, model = event.to
+                        row.update(gateway=gateway, model=model, retried=1, switched_from=f"{old[0]}:{old[1]}",
+                                   first_error=event.why[:300])
+                        with lock:
+                            chat_model[key] = (gateway, model)
+                            last_used[(key, gateway, model)] = time.time()
+                        said_who = f"Ducky Auto: {old[1]} failed before answering, so {model} answered.\n\n"
+                        yield routed_status(f"🦆 Ducky Auto → {model} ({task}) · {old[1]} failed, trying {model}",
+                                            f"{gateway}:{model}")
+                        continue
+                    if isinstance(event, GaveUp):
+                        row["error"] = event.message()[:300]
+                        yield StreamEvent(kind=StreamEventKind.ERROR, error=event.message())
+                        continue
+                    if said_who and kind_name(event) not in QUIET_KINDS:
+                        yield StreamEvent(kind=StreamEventKind.TEXT_DELTA, text=said_who)
+                        said_who = ""
                     if first_token is None and event.kind in (StreamEventKind.TEXT_DELTA, StreamEventKind.TOOL_CALLS):
                         first_token = time.time()
                     if getattr(event, "usage", None):

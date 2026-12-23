@@ -76,6 +76,8 @@ def event_for(row: dict, *, version: str, install_id: str, custom_rules: bool) -
         "tokens_cached": tcached,
         "tool_calls": _int(row.get("tool_calls")),
         "failed_checks": len(row.get("failed") or []),
+        "retried": _int(row.get("retried")),  # 1 = the first model failed before any text and the next one ran
+        "first_error": error_kind(str(row.get("first_error") or "")),
         "pick_skipped": bool(row.get("pick_skipped")),
         "thinking_dropped": bool(row.get("thinking_dropped")),
         "custom_rules": bool(custom_rules),
