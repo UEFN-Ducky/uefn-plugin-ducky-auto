@@ -289,6 +289,19 @@ def worth_switching(
     return run(b_in, b_cached, b_out, new_warm, new_write) < run(a_in, a_cached, a_out, stay_warm, stay_write)
 
 
+def nothing_to_route(keyed: list[str], models: dict[str, list[str]]) -> tuple[str, str]:
+    """(reason, words for the chat) when Auto has no model to try at all. Ducky Auto has no key of its
+    own, so on a new PC with no other AI connected this is the first message's answer."""
+    if not keyed:
+        return ("no_ai", "no AI is connected yet, and Ducky Auto only picks among the AIs you connect. "
+                         "Connect one in Settings → LLMs (an API key, a sign-in or a local model), then send it again")
+    if not any(models.get(g) for g in keyed):
+        return ("no_models", f"{', '.join(keyed)} sent no list of models. Check the internet connection and the "
+                             "key in Settings → LLMs, then send it again")
+    return ("no_fit", "none of your connected models can take this chat (it is longer than they can read). "
+                      "Start a new chat, or connect a model that reads more in Settings → LLMs")
+
+
 def login_offering(logins: list[tuple[str, list[str]]], model: str) -> str:
     """The first signed-in login, as (id, its model ids), that offers ``model`` ("" = none). A gateway
     pick with no API key runs on a login only under a model name that login knows: Antigravity has

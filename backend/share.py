@@ -16,6 +16,8 @@ _TASKS = {"planning", "coding", "modeling", "execution", "research", "writing", 
 _DECISIONS = {"first", "same", "switched", "kept", "stayed (tool step)", "kept (nothing else answered)"}
 # Public gateways keep their name; anything else (a self-hosted URL gateway) is "other".
 _GATEWAYS = {"anthropic", "openai", "gemini", "google", "spacexai", "kimi", "cursor", "ollama", "uefn_ducky", "opencode"}
+# Why a step had no model at all (set by the router, never from error text).
+_REASONS = {"no_ai", "no_models", "no_fit"}
 _MODEL_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _INSTALL_ID = re.compile(r"^[0-9a-f]{32}$")
 
@@ -25,7 +27,9 @@ def error_kind(text: str) -> str:
     t = (text or "").lower()
     if not t:
         return ""
-    for kind, rx in (("timeout", r"timed?\s?out"), ("rate_limit", r"\b429\b|rate.?limit|quota"),
+    # Out of credits comes first: OpenAI says "insufficient_quota", which would read as a rate limit.
+    for kind, rx in (("no_credits", r"\b402\b|insufficient|credit balance|out of credits|billing|payment required"),
+                     ("timeout", r"timed?\s?out"), ("rate_limit", r"\b429\b|rate.?limit|quota"),
                      ("auth", r"\b40[13]\b|unauthori|forbidden|api key|sign.?in|login"),
                      ("not_found", r"\b404\b|not.?found|no longer available"),
                      ("network", r"connection|network|unreachable|reset"),
@@ -84,7 +88,7 @@ def event_for(row: dict, *, version: str, install_id: str, custom_rules: bool) -
         "ms": _int(row.get("ms")),
         "first_token_ms": _int(row.get("first_token_ms")),
         "cost_usd": round(float(cost), 6) if isinstance(cost, (int, float)) else None,
-        "error": error_kind(str(row.get("error") or "")),
+        "error": row["reason"] if row.get("reason") in _REASONS else error_kind(str(row.get("error") or "")),
     }
     return {"visitorId": install_id, "sessionId": "", "name": EVENT_NAME, "path": "/plugins/ducky-auto",
             "props": props}

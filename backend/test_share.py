@@ -31,7 +31,8 @@ def test_only_allowed_fields_leave() -> None:
         assert secret not in text, secret
     p = ev["props"]
     assert set(p) == {"plugin", "v", "task", "decision", "gateway", "model", "context_k", "tokens_in", "tokens_out",
-                      "tokens_cached", "tool_calls", "failed_checks", "pick_skipped", "thinking_dropped",
+                      "tokens_cached", "tool_calls", "failed_checks", "retried", "first_error", "pick_skipped",
+                      "thinking_dropped",
                       "custom_rules", "ms", "first_token_ms", "cost_usd", "error"}
     assert p["error"] == "network" and p["context_k"] == 40 and p["failed_checks"] == 1 and p["pick_skipped"] is True
     assert ev["name"] == "plugin_usage" and ev["visitorId"] == ID and len(text) < 4096
@@ -55,10 +56,23 @@ def test_error_kinds() -> None:
     assert error_kind("") == "" and error_kind("429 Too Many Requests") == "rate_limit"
     assert error_kind("404 NOT_FOUND models/x") == "not_found" and error_kind("Request timed out") == "timeout"
     assert error_kind("something odd at C:/Users/alice") == "other"
+    # Out of credits is its own kind, even when the provider calls it a quota.
+    assert error_kind("429 insufficient_quota: check your plan and billing") == "no_credits"
+    assert error_kind("Your credit balance is too low") == "no_credits" and error_kind("HTTP 402") == "no_credits"
+
+
+def test_no_model_reasons() -> None:
+    for reason in ("no_ai", "no_models", "no_fit"):
+        ev = event_for({**ROW, "reason": reason}, version="1", install_id=ID, custom_rules=False)
+        assert ev["props"]["error"] == reason
+    # Only the router's fixed words pass; anything else falls back to the error's kind.
+    odd = event_for({**ROW, "reason": "alice"}, version="1", install_id=ID, custom_rules=False)
+    assert odd["props"]["error"] == "network"
 
 
 if __name__ == "__main__":
     test_only_allowed_fields_leave()
     test_custom_names_are_hidden()
     test_error_kinds()
+    test_no_model_reasons()
     print("share ok")

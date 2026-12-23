@@ -131,8 +131,9 @@ class ModelInfo:
 MODELS = ["m-3", "m-2", "m-1"]  # Auto ranks newest first: m-3, then m-2, then m-1
 
 
-def fake_host(script: dict, real_calls: list) -> None:
-    """A stand-in for the app's backend.plugin_api: one gateway "ga" with three models."""
+def fake_host(script: dict, real_calls: list, keys: bool = True, models_load: bool = True) -> None:
+    """A stand-in for the app's backend.plugin_api: one gateway "ga" with three models.
+    ``keys=False``: a new PC with no AI connected. ``models_load=False``: its model list fails to load."""
 
     class Inner:
         def __init__(self, model: str) -> None:
@@ -161,9 +162,14 @@ def fake_host(script: dict, real_calls: list) -> None:
         ModelInfo, StreamEvent, Kind, ProviderMessage)
     host.identity = types.SimpleNamespace(current=lambda: None)
     host.prefs_plugin_get = lambda _pid: {}
-    host.resolve_gateway_credential = lambda g: "key" if g == "ga" else ""
+    host.resolve_gateway_credential = lambda g: "key" if g == "ga" and keys else ""
     host.gateway_providers = lambda: ["ga", "ducky_auto"]
-    host.fetch_models = lambda _g, _key: [ModelInfo(id=m) for m in MODELS]
+
+    def fetch_models(_g, _key):
+        if not models_load:
+            raise ConnectionError("no network")
+        return [ModelInfo(id=m) for m in MODELS]
+    host.fetch_models = fetch_models
     host.get_model_info = lambda _g, _m: None
     host.get_llm_provider_registration = lambda g: (
         {"factory": lambda _key, model, **_kw: Inner(model), "plugin_id": "ga"} if g == "ga" else {})
@@ -215,11 +221,11 @@ class FakeApi:
         raise AssertionError("a test never sends anything")
 
 
-def run_turn(script: dict) -> tuple[list, list, dict]:
+def run_turn(script: dict, **host) -> tuple[list, list, dict]:
     """(events the chat got, models that ran the real step, the logged row)."""
     sys.path.insert(0, os.path.dirname(HERE))
     real_calls: list = []
-    fake_host(script, real_calls)
+    fake_host(script, real_calls, **host)
     import backend  # the plugin package; backend.plugin_api above is the stand-in app
     from backend.analytics import StepLog
 
@@ -277,6 +283,39 @@ def test_turn_error_after_text_is_not_paid_twice() -> None:
 def test_turn_that_works_runs_once() -> None:
     events, calls, row = run_turn({})
     assert calls == ["m-3"] and texts(events) == ["hello from m-3"] and row.get("retried") == 0
+
+
+def test_nothing_to_route_names_what_is_missing() -> None:
+    from router import nothing_to_route
+
+    assert nothing_to_route([], {})[0] == "no_ai"
+    assert nothing_to_route(["ga"], {"ga": []})[0] == "no_models"
+    assert "ga sent no list of models" in nothing_to_route(["ga"], {"ga": []})[1]
+    assert nothing_to_route(["ga"], {"ga": ["m-1"]})[0] == "no_fit"  # models, but none could take the chat
+
+
+def test_first_message_with_no_ai_connected_says_so() -> None:
+    events, calls, row = run_turn({}, keys=False)
+    assert calls == []  # nothing was sent to any model
+    errors = [e.error for e in events if e.kind == Kind.ERROR]
+    assert len(errors) == 1 and errors[0].startswith("Ducky Auto: No AI is connected yet"), errors
+    assert "Settings → LLMs" in errors[0] and "Pick a model" not in errors[0], errors
+    assert row.get("reason") == "no_ai" and row.get("error") == errors[0], row
+
+
+def test_first_message_when_the_model_list_fails_says_so() -> None:
+    events, calls, row = run_turn({}, models_load=False)
+    errors = [e.error for e in events if e.kind == Kind.ERROR]
+    assert calls == [] and len(errors) == 1 and "Ga sent no list of models" in errors[0], errors
+    assert row.get("reason") == "no_models", row
+
+
+def test_shared_event_names_no_ai_instead_of_other() -> None:
+    from share import event_for
+
+    row = {"task": "quick", "gateway": "", "model": "", "reason": "no_ai", "error": "Ducky Auto: No AI is connected yet."}
+    ev = event_for(row, version="1", install_id="0" * 32, custom_rules=False)
+    assert ev["props"]["error"] == "no_ai"  # was "other" before
 
 
 def test_shared_event_counts_the_retry_without_error_text() -> None:

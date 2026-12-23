@@ -20,10 +20,11 @@ import uuid
 from .analytics import StepLog, cost_usd, summary, tokens_of
 from .fallback import GaveUp, Switched, kind_name, QUIET_KINDS, stream_with_retry
 from .learn import rank as learned_order
-from .share import ENDPOINT_PATH, MAX_BATCH, event_for
+from .share import ENDPOINT_PATH, MAX_BATCH, error_kind, event_for
 from .tuner import suggest
 from .router import (
     TASKS, TIER_RANK, all_tasks, cache_rules, custom_id, explain_task, fits_window, login_offering, merged_rules,
+    nothing_to_route,
     parse_route, pick_tier, rank_tier, tier_count, tier_of, worth_switching,
 )
 
@@ -34,6 +35,7 @@ _SHARE_EVERY = 10  # steps per upload
 _SHARE_MAX_WAIT_S = 300.0  # or this long after the first one waiting
 _SHARE_QUEUE_MAX = 200  # offline: keep at most this many, oldest dropped
 _MODELS_TTL_S = 600.0
+_MODELS_EMPTY_TTL_S = 30.0  # an empty list (offline, a gateway still loading): ask again soon
 _HEALTH_OK_TTL_S = 6 * 3600.0
 _HEALTH_BAD_TTL_S = 1800.0  # a passing failure (timeout, rate limit, network): ask again soon
 _HEALTH_DEAD_TTL_S = 24 * 3600.0  # 404 / not allowed / wrong API: ask again tomorrow
@@ -149,7 +151,7 @@ def register(api) -> None:
 
     def models_of(gateway: str) -> list[str]:
         hit = model_cache.get(gateway)
-        if hit and time.time() - hit[0] < _MODELS_TTL_S:
+        if hit and time.time() - hit[0] < (_MODELS_TTL_S if hit[1] else _MODELS_EMPTY_TTL_S):
             return hit[1]
         try:
             from backend.plugin_api import fetch_models
@@ -301,9 +303,16 @@ def register(api) -> None:
             if ok:
                 return g, m, f"skipped {len(failed)} that didn't answer" if failed else "", failed
             failed.append({"gateway": g, "model": m, "why": detail[:160]})
-        last = failed[-1] if failed else None
-        why = f"{last['gateway']}:{last['model']} said {last['why']}" if last else "no gateway has models"
+        if not failed:
+            return "", "", (await asyncio.to_thread(empty_why))[1], failed
+        last = failed[-1]
+        why = f"{last['gateway']}:{last['model']} said {last['why']}"
         return "", "", f"no model answered the check ({len(failed)} tried; last {why})", failed
+
+    def empty_why() -> tuple[str, str]:
+        """(reason, words) when there was no model to try at all."""
+        keyed = gateways()
+        return nothing_to_route(keyed, {g: models_of(g) for g in keyed})
 
     def chat_key(system: str, messages: list) -> str:
         first = str(getattr(messages[0], "content", "") or "")[:1000] if messages else ""
@@ -374,8 +383,19 @@ def register(api) -> None:
                 if not gateway and current:
                     gateway, model, decision = current[0], current[1], "kept (nothing else answered)"
                 if not gateway:
-                    err = f"Ducky Auto: {note}. Pick a model under Settings → LLMs → Ducky Auto."
+                    if row["failed"]:
+                        err = f"Ducky Auto: {note}. Pick a model under Settings → LLMs → Ducky Auto."
+                        row["reason"] = error_kind(row["failed"][-1]["why"])
+                    else:
+                        # Nothing to try: naming a model to pick can't help, so say what is missing.
+                        row["reason"], words = await asyncio.to_thread(empty_why)
+                        err = f"Ducky Auto: {words[:1].upper()}{words[1:]}."
+                    try:
+                        api.log(err)
+                    except Exception:
+                        pass
                     log.add({**row, "error": err, "ms": int((time.time() - started) * 1000)})
+                    share_step({**row, "error": err})
                     yield StreamEvent(kind=StreamEventKind.ERROR, error=err)
                     return
                 if current and current != (gateway, model) and decision == "same":
@@ -487,7 +507,7 @@ def register(api) -> None:
         async def test_connection(self):
             g, m, note, _failed = await first_healthy("general", config(), rules())
             if not g:
-                return False, f"Ducky Auto: {note}."
+                return False, f"Ducky Auto: {note[:1].upper()}{note[1:]}."
             return True, f"Ready: everyday turns go to {m} on {g}."
 
     def factory(_key: str, _model: str, thinking_effort: str = "off", **_kw):
